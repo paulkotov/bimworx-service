@@ -19,7 +19,9 @@
     defer
     src="https://developer.api.autodesk.com/modelderivative/v2/viewers/7.115.0/viewer3D.min.js"
   ></script>
-  <script defer src="/socket.io/socket.io.js"></script>
+  <!-- Module scripts run deferred, in document order with the defer scripts:
+       after viewer3D.min.js (needs Autodesk.Viewing), before app.js. -->
+  <script type="module" src="/worksets.js"></script>
   <script defer src="/app.js"></script>
 </head>
 
@@ -41,7 +43,7 @@
     </div>
   </div>
 
-  <script>
+  <script nonce="<%= cspNonce %>">
     window.__APP_CONFIG__ = <%- appConfigJson %>;
   </script>
 </body>

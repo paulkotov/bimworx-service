@@ -39,7 +39,9 @@
             </ul>
           </div>
         <% } %>
-        <a class="hubs-button hubs-button--ghost" href="<%= logoutUrl %>">Sign out and sign in again</a>
+        <form class="hubs-inline-form" method="post" action="<%= logoutUrl %>">
+          <button class="hubs-button hubs-button--ghost" type="submit">Sign out and sign in again</button>
+        </form>
         <a class="hubs-button hubs-button--ghost" href="/hubs">Refresh</a>
       </section>
     <% } else { %>

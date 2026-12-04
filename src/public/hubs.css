@@ -96,6 +96,11 @@
   filter: brightness(1.05);
 }
 
+.hubs-inline-form {
+  display: inline;
+  margin: 0;
+}
+
 .hubs-button--ghost {
   background: transparent;
   color: var(--color-accent);

@@ -66,7 +66,7 @@
   </main>
 
   <% if (!page.error) { %>
-    <script>
+    <script nonce="<%= cspNonce %>">
       window.__UPLOAD_ENDPOINT__ = "<%= page.showUpload ? page.uploadEndpoint : '' %>";
     </script>
     <script src="/folder.js" defer></script>
