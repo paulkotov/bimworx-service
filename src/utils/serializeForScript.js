@@ -2,7 +2,7 @@
  * Safely serialize a value for embedding inside an inline <script> tag.
  * Escapes characters that could break out of the script context or act as
  * line/paragraph separators in JS strings, preventing XSS via injected state
- * (e.g. a Drive file name or Google profile field).
+ * (e.g. an ACC file name or Autodesk profile field).
  */
 export const serializeForScript = (value) =>
   JSON.stringify(value ?? null)

@@ -8,7 +8,8 @@ progressive-enhancement JavaScript runs in the browser.
 - Runtime: **Node.js ≥ 20**, ES modules (`"type": "module"`)
 - Web framework: **Express 5**
 - Views: **EJS**
-- Realtime: **socket.io** (viewer status updates)
+- Security: **helmet** (CSP), **express-rate-limit** (+ `rate-limit-redis`)
+- Storage: **Redis** (sessions, upload state, translation ownership, rate limits)
 - APS SDKs: `@aps_sdk/authentication`, `@aps_sdk/data-management`, `@aps_sdk/oss`
 
 ---
@@ -45,9 +46,10 @@ never see raw APS responses — services return normalized DTOs (see
 
 ```
 src/
-├─ index.js                 # process entry: starts HTTP + socket.io
+├─ index.js                 # process entry: storage, HTTP server, graceful shutdown
 ├─ app/
 │  ├─ createApp.js          # builds the Express app (session, middleware order)
+│  ├─ storage.js            # connects Redis: session store + kvStore (required in prod)
 │  └─ registerRoutes.js     # mounts /api and page routers + static assets
 ├─ routes/                  # LAYER 1 — endpoint wiring
 │  ├─ index.js              #   /api aggregate router
@@ -68,11 +70,15 @@ src/
 │  ├─ apsMappers.js         #   DTO mapping (anti-corruption layer)
 │  ├─ apsAuth.js            #   2-legged viewer token (viewables:read)
 │  ├─ apsOAuth.js           #   3-legged OAuth (authorize/exchange/refresh)
-│  └─ apsSession.js         #   ensureApsAccessToken (session token + refresh)
+│  ├─ apsSession.js         #   session tokens: single-flight refresh, viewer token, user id
+│  ├─ kvStore.js            #   key-value store (Redis client or in-memory fallback)
+│  └─ uploadStore.js        #   folder upload state by uploadId (TTL, per-part eTags)
 ├─ middlewares/             # cross-cutting
 │  ├─ requireApsAuth.js     #   API guard   → 401 JSON
 │  ├─ requireApsPage.js     #   page guard  → redirect to /login
 │  ├─ pageLocals.js         #   shared view locals (auth links)
+│  ├─ security.js           #   helmet + CSP nonce, same-origin (CSRF) guard
+│  ├─ rateLimits.js         #   per-user / per-IP limits (Redis-backed)
 │  ├─ errorHandler.js       #   central error → JSON
 │  └─ notFound.js
 ├─ config/
@@ -144,20 +150,40 @@ requireApsAuth → express.raw({ limit: 500mb }) → uploadToFolder
 
 ### 2.5 Authentication
 
-Two distinct token flows:
-
-| Flow | Service | Scopes | Used for |
+| Token | Service | Scopes | Used for |
 |------|---------|--------|----------|
-| **3-legged** (user) | `apsOAuth.js` + `apsSession.js` | `data:read data:write data:create openid user-profile:read` | hubs/projects/folders, download, **upload** |
-| **2-legged** (app) | `apsAuth.js` | `viewables:read` only | the browser Autodesk Viewer token (`/api/auth/token`) |
+| **3-legged** (user, server only) | `apsOAuth.js` + `apsSession.js` | `data:read data:write data:create viewables:read openid user-profile:read` | hubs/projects/folders, download, **upload** |
+| **3-legged viewer** (browser) | `apsSession.js` | `viewables:read` only | Autodesk Viewer for ACC models (`/api/auth/aps/token`) |
+| **2-legged** (app, browser) | `apsAuth.js` | `viewables:read` only | Autodesk Viewer for translated models (`/api/auth/token`, sign-in required) |
+| **2-legged** (app, server only) | `apsAuth.js` | `data:* bucket:*` | translation bucket, OSS, Model Derivative |
 
 Login: `startApsLogin` builds the authorize URL with a CSRF `state` (persisted to
 session) → Autodesk → `handleApsCallback` verifies `state`, exchanges the code,
-stores tokens in the session. `ensureApsAccessToken` transparently refreshes the
-access token (60s skew) on every guarded request.
+and `establishApsSession` stores the tokens, a viewer-only token (minted by a
+refresh narrowed to `viewables:read`) and the Autodesk user id (`sub`).
 
-> The 2-legged viewer token is deliberately minimal (`viewables:read`) so a
-> write-capable token is never handed to the browser.
+`ensureApsAccessToken` refreshes the tokens (60 s skew) on guarded requests.
+APS refresh tokens are single-use, so refreshes are **single-flight**: concurrent
+requests carrying the same refresh token share one refresh call, and a settled
+result stays shareable for 30 s for requests that loaded the session before it
+was saved. If another instance won the race, the session is reloaded from Redis
+and its newer tokens are adopted instead of signing the user out.
+
+Sessions live in Redis (`connect-redis`). Production refuses to start without
+`REDIS_URL`; development falls back to in-memory stores.
+
+### 2.6 Resource ownership
+
+- **Folder uploads** (`uploadStore.js`): the record, signed part URLs and eTags
+  are stored per `uploadId` with a 2 h TTL and the owner's user id — not in the
+  session. Each part's eTag is its own hash field, so parallel parts do not
+  overwrite each other.
+- **Translations** (`apsTranslation.js`): all objects share one app bucket, so
+  every object key is recorded with the user who uploaded it
+  (`bimworx:translation:<objectKey>`). Finalize takes only `objectKey` + `eTags`
+  from the client (upload key, size and root file stay server-side). Status,
+  report and viewer endpoints call `assertTranslationOwner`, which answers 404
+  for another user's URN.
 
 ---
 
@@ -176,7 +202,21 @@ Two helpers in `utils/httpError.js` create them consistently:
 - `sanitizeApsError(cause, publicMessage)` — wraps a failed APS call as `502`, keeping **only** the message. The original SDK/axios error (which can contain `Authorization` headers with credentials) is intentionally **not** attached, so it never reaches the logger.
 
 Controllers use the uniform `try/catch → next(err)` pattern; the central handler
-renders `{ error, [detail in dev] }`.
+renders `{ error, [detail in dev] }`. Pages that show a caught error inline use
+`publicErrorMessage(err, fallback)`: only `publicMessage` reaches the page, an
+unexpected error is logged and replaced by the fallback.
+
+### Request protection
+
+- `security.js`: helmet headers and a CSP (Autodesk Viewer CDN, `*.autodesk.com`
+  HTTPS/WSS, S3 for direct uploads). Inline config scripts use
+  `nonce="<%= cspNonce %>"`; new inline scripts need it too.
+- `requireSameOrigin`: POST/PUT/PATCH/DELETE are accepted only when the browser
+  reports a same-origin request (`Sec-Fetch-Site`, else `Origin`); requests
+  with neither header come from non-browser clients. Logout is POST-only.
+- `rateLimits.js`: `limit('<policy>')` on routes; policies and budgets live in
+  one table. Counted per `req.apsUser.id`, or per IP before sign-in.
+- The session id is regenerated in `handleApsCallback` (session fixation).
 
 ### Authentication guards
 
@@ -186,8 +226,8 @@ different UX:
 - `requireApsAuth` (API) → **401 JSON**
 - `requireApsPage` (pages) → **redirect to `/login`**
 
-Both attach `req.apsAccessToken` on success, so controllers uniformly read the
-token from the request.
+Both attach `req.apsAccessToken` and `req.apsUser` (`{ id, name }`) on success,
+so controllers uniformly read the token and the owner id from the request.
 
 ### Configuration
 
@@ -201,7 +241,7 @@ Controllers pass normalized DTOs plus a computed `title`. Templates use a shared
 partial `views/partials/contentEntry.ejs` to render a file/folder row (folders
 are links, files get a Download button). Client behavior:
 
-- `public/app.js` — Autodesk Viewer bootstrap + socket.io status.
+- `public/app.js` — Autodesk Viewer bootstrap + status overlay.
 - `public/folder.js` — folder upload (fetch → progress → reload).
 
 ---

@@ -11,4 +11,20 @@ services:
     environment:
       NODE_ENV: production
       PORT: 2504
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - redis
+    # Time for the graceful shutdown in src/index.js before SIGKILL.
+    stop_grace_period: 15s
     restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: bimworx-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  redis-data:
