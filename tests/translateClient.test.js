@@ -17,7 +17,7 @@ describe('uploadAndTranslate', () => {
     globalThis.fetch = async (url, opts = {}) => {
       if (url === '/api/translate/uploads') {
         return { ok: true, json: async () => ({
-          objectKey: 'obj.zip', uploadKey: 'uk',
+          objectKey: 'obj.zip',
           urls: ['https://s3/part1', 'https://s3/part2'], partSize: 4,
         }) };
       }
@@ -42,8 +42,8 @@ describe('uploadAndTranslate', () => {
     assert.deepEqual(puts.map((p) => p.body.__part), [[0, 4], [4, 8]]);
     assert.deepEqual(progress, [50, 100]);
     assert.deepEqual(completeBody, {
-      objectKey: 'obj.zip', uploadKey: 'uk', size: 8,
-      eTags: ['etag-1', 'etag-2'], rootFilename: 'Tower.rvt',
+      objectKey: 'obj.zip',
+      eTags: ['etag-1', 'etag-2'],
     });
   });
 

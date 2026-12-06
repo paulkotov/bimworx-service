@@ -25,6 +25,22 @@ export const createHttpError = (status, publicMessage, internalMessage) => {
 };
 
 /**
+ * The message a page may show for a caught error: its publicMessage, or the
+ * fallback. err.message is internal (SDK text, URNs, request details) and is
+ * never shown; errors without a public message are logged instead.
+ * @param {unknown} err
+ * @param {string} fallback safe, user-facing message
+ */
+export const publicErrorMessage = (err, fallback) => {
+  if (err?.publicMessage) {
+    if ((err.status ?? 500) >= 500) console.error('[error]', err.message);
+    return err.publicMessage;
+  }
+  console.error('[error]', err);
+  return fallback;
+};
+
+/**
  * Wraps a failed Autodesk Platform Services (APS) call as a sanitized 502 error.
  * @param {unknown} cause the original (unsafe) error
  * @param {string} publicMessage safe, user-facing message

@@ -9,14 +9,14 @@ export const env = {
   // Signs the session cookie (required for Autodesk 3-legged OAuth).
   sessionSecret: optional('SESSION_SECRET'),
 
-  google: {
-    clientId: optional('GOOGLE_CLIENT_ID'),
-    clientSecret: optional('GOOGLE_CLIENT_SECRET'),
-    callbackUrl: optional(
-      'GOOGLE_CALLBACK_URL',
-      `http://localhost:${port}/api/auth/google/callback`,
-    ),
-  },
+  // Redis connection string (sessions, upload state, translation ownership).
+  // Required in production; without it development falls back to in-memory
+  // stores that are lost on restart.
+  redisUrl: optional('REDIS_URL'),
+
+  // true sends the Content Security Policy as report-only (for checking a new
+  // Autodesk Viewer version without breaking pages).
+  cspReportOnly: optional('CSP_REPORT_ONLY') === 'true',
 
   aps: {
     clientId: optional('APS_CLIENT_ID'),

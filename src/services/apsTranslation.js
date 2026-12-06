@@ -5,6 +5,7 @@ import { env } from '../config/env.js';
 import { ossClient, derivativeClient } from './apsClients.js';
 import { getInternalToken } from './apsAuth.js';
 import { translationState } from './modelDetailsMap.js';
+import { getJson, setJson } from './kvStore.js';
 
 export const PART_SIZE = 10 * 1024 * 1024; // 10 MiB (S3 parts must be >= 5 MiB)
 const MAX_PARTS = 10_000;
@@ -50,6 +51,31 @@ export const assertOwnObjectUrn = (urn) => {
     );
   }
   return urn.trim();
+};
+
+// Pending uploads expire with their signed URLs (60 min) plus a margin;
+// started translations are kept for as long as the persistent bucket keeps them.
+const PENDING_UPLOAD_TTL_SECONDS = 2 * 60 * 60;
+
+const translationKey = (objectKey) => `bimworx:translation:${objectKey}`;
+
+const notFound = (internal) =>
+  createHttpError(404, 'Translation not found.', internal);
+
+/**
+ * Accepts a viewer URN only when it names an object in the app bucket that
+ * the given Autodesk user uploaded. Objects of other users answer 404, the
+ * same as unknown ones, so URNs cannot be probed.
+ * @returns {Promise<{ urn: string, objectKey: string, rootFilename: string | null }>}
+ */
+export const assertTranslationOwner = async (urn, userId) => {
+  const safeUrn = assertOwnObjectUrn(urn);
+  const { objectKey } = decodeObjectUrn(safeUrn);
+  const record = await getJson(translationKey(objectKey));
+  if (!userId || !record || record.userId !== userId || record.status !== 'started') {
+    throw notFound(`translation ${objectKey} is not owned by the user`);
+  }
+  return { urn: safeUrn, objectKey, rootFilename: record.rootFilename ?? null };
 };
 
 /** Validates the top-level Revit file name; returns it trimmed or throws 400. */
@@ -134,9 +160,12 @@ const ensureBucket = async (accessToken) => {
  * Starts a direct-to-S3 multipart upload for a composite ZIP of known size.
  * @returns signed part URLs plus the keys the browser echoes back on complete.
  */
-export const createUploadSession = async ({ rootFilename, size }) => {
+export const createUploadSession = async ({ rootFilename, size, userId }) => {
   const root = assertRootFilename(rootFilename);
   const parts = planParts(size);
+  if (!userId) {
+    throw createHttpError(401, 'Autodesk sign-in required.', 'missing userId');
+  }
   const accessToken = await getInternalToken();
   const bucketKey = await ensureBucket(accessToken);
   const objectKey = `${randomUUID()}.zip`;
@@ -154,9 +183,16 @@ export const createUploadSession = async ({ rootFilename, size }) => {
     throw sanitizeApsError(cause, 'Failed to start the upload.');
   }
 
+  // The upload key, size and root file stay server-side: finalize reads them
+  // from here, so a client can only finish an upload it started itself.
+  await setJson(
+    translationKey(objectKey),
+    { userId, status: 'uploading', uploadKey: session.uploadKey, size, rootFilename: root },
+    PENDING_UPLOAD_TTL_SECONDS,
+  );
+
   return {
     objectKey,
-    uploadKey: session.uploadKey,
     urls: session.urls,
     partSize: PART_SIZE,
     rootFilename: root,
@@ -165,18 +201,24 @@ export const createUploadSession = async ({ rootFilename, size }) => {
 
 /**
  * Finalizes the S3 object and starts an SVF2 translation of the composite ZIP.
+ * Only the user who started the upload can finalize it; the upload key, size
+ * and root file name come from the server-side record, not from the client.
  * @returns the viewer URN and an initial status.
  */
-export const finalizeTranslation = async ({ objectKey, uploadKey, size, eTags, rootFilename }) => {
-  const root = assertRootFilename(rootFilename);
-  if (!objectKey || !uploadKey) {
-    throw createHttpError(400, 'Upload session details are missing.', 'missing objectKey/uploadKey');
+export const finalizeTranslation = async ({ objectKey, eTags, userId }) => {
+  if (typeof objectKey !== 'string' || !objectKey) {
+    throw createHttpError(400, 'Upload session details are missing.', 'missing objectKey');
   }
-  if (!Array.isArray(eTags) || eTags.length === 0) {
+  if (!Array.isArray(eTags) || eTags.length === 0 || !eTags.every((e) => typeof e === 'string' && e)) {
     throw createHttpError(400, 'Uploaded parts are missing.', 'missing eTags');
   }
-  if (!Number.isInteger(size) || size <= 0) {
-    throw createHttpError(400, 'A positive file size is required.', 'invalid size');
+
+  const record = await getJson(translationKey(objectKey));
+  if (!userId || !record || record.userId !== userId || record.status !== 'uploading') {
+    throw notFound(`upload ${objectKey} is not a pending upload of the user`);
+  }
+  if (eTags.length !== planParts(record.size)) {
+    throw createHttpError(400, 'Uploaded parts are missing.', `eTags ${eTags.length} != parts`);
   }
 
   const bucketKey = requireBucketKey();
@@ -187,7 +229,7 @@ export const finalizeTranslation = async ({ objectKey, uploadKey, size, eTags, r
       bucketKey,
       objectKey,
       'application/json',
-      { uploadKey, size, eTags },
+      { uploadKey: record.uploadKey, size: record.size, eTags },
       { accessToken },
     );
   } catch (cause) {
@@ -198,21 +240,30 @@ export const finalizeTranslation = async ({ objectKey, uploadKey, size, eTags, r
 
   try {
     await derivativeClient.startJob(
-      buildTranslationJobPayload(urn, root),
+      buildTranslationJobPayload(urn, record.rootFilename),
       { accessToken, region: resolveRegion() },
     );
   } catch (cause) {
     throw sanitizeApsError(cause, 'Failed to start translation.');
   }
 
+  // Ownership outlives the upload: no TTL, like the persistent bucket.
+  await setJson(translationKey(objectKey), {
+    userId,
+    status: 'started',
+    rootFilename: record.rootFilename,
+    startedAt: new Date().toISOString(),
+  });
+
   return { urn, status: 'inprogress' };
 };
 
-/** Reads the translation status of a previously started job. */
-export const getTranslationStatus = async (urn) => {
+/** Reads the translation status of a job the user started. */
+export const getTranslationStatus = async (urn, userId) => {
   if (!urn) {
     throw createHttpError(400, 'A model URN is required.', 'missing urn');
   }
+  ({ urn } = await assertTranslationOwner(urn, userId));
   const accessToken = await getInternalToken();
   try {
     const manifest = await derivativeClient.getManifest(urn, { accessToken, region: resolveRegion() });
