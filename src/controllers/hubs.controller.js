@@ -13,7 +13,15 @@ import {
   deleteItemFromFolder,
 } from '../services/apsFiles.js';
 import { getItemModelDetails } from '../services/apsModelDetails.js';
-import { createHttpError } from '../utils/httpError.js';
+import {
+  deleteFolderUpload,
+  getFolderUpload,
+  getPartETags,
+  getPartUrl,
+  recordPartETag,
+  saveFolderUpload,
+} from '../services/uploadStore.js';
+import { createHttpError, publicErrorMessage } from '../utils/httpError.js';
 import { toModelDetailsPage } from '../viewModels/modelDetailsPage.js';
 
 export const getHubs = async (req, res, next) => {
@@ -73,7 +81,7 @@ export const getItemDetails = async (req, res, next) => {
         req.apsAccessToken,
       );
     } catch (err) {
-      error = err.publicMessage ?? err.message ?? 'Failed to load model details.';
+      error = publicErrorMessage(err, 'Failed to load model details.');
     }
 
     const page = toModelDetailsPage({ hubId, projectId, itemId, details, error });
@@ -109,10 +117,13 @@ export const downloadItem = async (req, res, next) => {
   }
 };
 
-const uploadStore = (req) => {
-  req.session.folderUploads ??= {};
-  return req.session.folderUploads;
-};
+const UPLOAD_ID_RE = /^[0-9a-f-]{36}$/i;
+
+const uploadIdFrom = (value) =>
+  typeof value === 'string' && UPLOAD_ID_RE.test(value) ? value : '';
+
+const uploadExpired = () =>
+  createHttpError(409, 'The upload session expired. Start the upload again.', 'unknown uploadId');
 
 export const createFolderUpload = async (req, res, next) => {
   try {
@@ -135,16 +146,16 @@ export const createFolderUpload = async (req, res, next) => {
     );
 
     const uploadId = randomUUID();
-    uploadStore(req)[uploadId] = {
+    await saveFolderUpload(uploadId, {
+      ownerId: req.apsUser.id,
       projectId,
       folderId,
       fileName: session.fileName,
       storageId: session.storageId,
       uploadKey: session.uploadKey,
-      urls: session.urls,
       size,
-      eTags: [],
-    };
+      urls: session.urls,
+    });
 
     res.status(201).json({
       uploadId,
@@ -159,21 +170,25 @@ export const createFolderUpload = async (req, res, next) => {
 
 export const uploadFolderPart = async (req, res, next) => {
   try {
-    const uploadId = typeof req.query.uploadId === 'string' ? req.query.uploadId : '';
+    const uploadId = uploadIdFrom(req.query.uploadId);
     const index = Number(req.query.index);
-    const record = uploadStore(req)[uploadId];
+    const record = await getFolderUpload(uploadId, req.apsUser?.id);
     if (!record) {
-      throw createHttpError(409, 'The upload session expired. Start the upload again.', 'unknown uploadId');
+      throw uploadExpired();
     }
-    if (!Number.isInteger(index) || index < 0 || index >= record.urls.length) {
+    if (!Number.isInteger(index) || index < 0 || index >= record.parts) {
       throw createHttpError(400, 'Invalid upload part.', `bad part index ${req.query.index}`);
     }
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       throw createHttpError(400, 'The uploaded part is empty.', 'empty part body');
     }
 
-    const eTag = await putUploadPart(record.urls[index], req.body);
-    record.eTags[index] = eTag;
+    const url = await getPartUrl(uploadId, index);
+    if (!url) {
+      throw uploadExpired();
+    }
+    const eTag = await putUploadPart(url, req.body);
+    await recordPartETag(uploadId, index, eTag);
     res.status(200).json({ index });
   } catch (err) {
     next(err);
@@ -182,11 +197,16 @@ export const uploadFolderPart = async (req, res, next) => {
 
 export const finishFolderUpload = async (req, res, next) => {
   try {
-    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId : '';
-    const store = uploadStore(req);
-    const record = store[uploadId];
+    const uploadId = uploadIdFrom(req.body?.uploadId);
+    const record = await getFolderUpload(uploadId, req.apsUser?.id);
     if (!record) {
-      throw createHttpError(409, 'The upload session expired. Start the upload again.', 'unknown uploadId');
+      throw uploadExpired();
+    }
+
+    const eTags = await getPartETags(uploadId, record.parts);
+    const missing = eTags.findIndex((eTag) => !eTag);
+    if (missing !== -1) {
+      throw createHttpError(409, 'Some file parts were not uploaded. Start the upload again.', `missing part ${missing}`);
     }
 
     const result = await completeFolderUpload({
@@ -196,11 +216,11 @@ export const finishFolderUpload = async (req, res, next) => {
       storageId: record.storageId,
       uploadKey: record.uploadKey,
       size: record.size,
-      eTags: record.eTags,
+      eTags,
       accessToken: req.apsAccessToken,
     });
 
-    delete store[uploadId];
+    await deleteFolderUpload(uploadId);
     res.status(201).json(result);
   } catch (err) {
     next(err);

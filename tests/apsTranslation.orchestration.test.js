@@ -22,31 +22,32 @@ describe('createUploadSession validation', () => {
 });
 
 describe('finalizeTranslation validation', () => {
-  it('rejects a bad rootFilename', async () => {
+  it('rejects a missing objectKey', async () => {
     await assert.rejects(
-      () => finalizeTranslation({ objectKey: 'x.zip', uploadKey: 'k', size: 10, eTags: ['e'], rootFilename: 'nope' }),
-      (e) => e.status === 400,
-    );
-  });
-  it('rejects missing upload session fields', async () => {
-    await assert.rejects(
-      () => finalizeTranslation({ objectKey: '', uploadKey: '', size: 10, eTags: ['e'], rootFilename: 'Tower.rvt' }),
+      () => finalizeTranslation({ objectKey: '', eTags: ['e'], userId: 'u1' }),
       (e) => e.status === 400,
     );
   });
   it('rejects empty eTags', async () => {
     await assert.rejects(
-      () => finalizeTranslation({ objectKey: 'x.zip', uploadKey: 'k', size: 10, eTags: [], rootFilename: 'Tower.rvt' }),
+      () => finalizeTranslation({ objectKey: 'x.zip', eTags: [], userId: 'u1' }),
       (e) => e.status === 400,
     );
   });
-  it('rejects a non-positive or non-integer size', async () => {
-    for (const bad of [0, -1, 1.5]) {
-      await assert.rejects(
-        () => finalizeTranslation({ objectKey: 'x.zip', uploadKey: 'k', size: bad, eTags: ['e'], rootFilename: 'Tower.rvt' }),
-        (e) => e.status === 400,
-      );
-    }
+  it('answers 404 for an upload the user did not start', async () => {
+    await assert.rejects(
+      () => finalizeTranslation({ objectKey: 'someone-else.zip', eTags: ['e'], userId: 'u1' }),
+      (e) => e.status === 404,
+    );
+  });
+});
+
+describe('createUploadSession ownership', () => {
+  it('requires a user id before any SDK call', async () => {
+    await assert.rejects(
+      () => createUploadSession({ rootFilename: 'Tower.rvt', size: 1024 }),
+      (e) => e.status === 401,
+    );
   });
 });
 

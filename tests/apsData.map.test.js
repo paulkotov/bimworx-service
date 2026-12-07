@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mapHub, mapProject } from '../src/services/apsData.js';
+import { mapHub, mapProject } from '../src/services/apsMappers.js';
 
 describe('apsData mappers', () => {
   it('mapHub extracts id, name, region', () => {
