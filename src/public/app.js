@@ -101,7 +101,14 @@
           });
           return;
         }
-        viewer.loadDocumentNode(doc, geometry).then(hideStatus);
+        viewer.loadDocumentNode(doc, geometry).then(() => {
+          hideStatus();
+          // Workset switcher (worksets.js); stays hidden for models
+          // without worksharing.
+          viewer.loadExtension('Bimworx.Worksets').catch((error) => {
+            console.warn('[viewer] worksets extension unavailable:', error);
+          });
+        });
       },
       (code) => {
         console.error('[viewer] document load failure:', code);

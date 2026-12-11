@@ -3,7 +3,9 @@
   <nav class="app-header__nav" aria-label="Main">
     <% if (authenticated) { %>
       <a class="<%= hubsClass %>" href="/hubs">Hubs</a>
-      <a class="app-header__link" href="<%= logoutUrl %>">Sign out</a>
+      <form class="app-header__form" method="post" action="<%= logoutUrl %>">
+        <button class="app-header__link app-header__button" type="submit">Sign out</button>
+      </form>
     <% } else { %>
       <a class="<%= loginClass %>" href="<%= loginUrl %>">Login</a>
     <% } %>

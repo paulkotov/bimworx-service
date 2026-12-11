@@ -2,14 +2,21 @@ import {
   buildAuthorizeUrl,
   createOAuthState,
   exchangeCode,
-  toSessionTokens,
 } from '../services/apsOAuth.js';
+import { establishApsSession } from '../services/apsSession.js';
 import { env } from '../config/env.js';
 import { createHttpError } from '../utils/httpError.js';
 
 const saveSession = (req) =>
   new Promise((resolve, reject) => {
     req.session.save((err) => (err ? reject(err) : resolve()));
+  });
+
+// A new session id after sign-in: an id planted before login (session
+// fixation) never becomes an authenticated session.
+const regenerateSession = (req) =>
+  new Promise((resolve, reject) => {
+    req.session.regenerate((err) => (err ? reject(err) : resolve()));
   });
 
 export const startApsLogin = async (req, res, next) => {
@@ -56,7 +63,8 @@ export const handleApsCallback = async (req, res, next) => {
     delete req.session.oauthState;
 
     const token = await exchangeCode(code);
-    req.session.aps = toSessionTokens(token);
+    await regenerateSession(req);
+    await establishApsSession(req, token);
     await saveSession(req);
 
     res.redirect(env.aps.authSuccessRedirect);
@@ -72,9 +80,9 @@ export const logoutAps = (req, res, next) => {
       return;
     }
     res.clearCookie('bimworx.sid');
-    // Browser navigations get a redirect; API clients get 204.
+    // Form posts from the header get a redirect; API clients get 204.
     if (req.accepts('html')) {
-      res.redirect('/hubs');
+      res.redirect(303, '/login');
       return;
     }
     res.status(204).end();

@@ -1,5 +1,6 @@
 import { Router, raw } from 'express';
 import { requireApsAuth } from '../middlewares/requireApsAuth.js';
+import { limit } from '../middlewares/rateLimits.js';
 import {
   getHubs,
   getHubProjects,
@@ -22,6 +23,7 @@ hubsRouter.get('/:hubId/projects/:projectId', getProject);
 hubsRouter.get('/:hubId/projects/:projectId/folders/:folderId', getFolder);
 hubsRouter.get(
   '/:hubId/projects/:projectId/items/:itemId/details',
+  limit('details'),
   getItemDetails,
 );
 hubsRouter.get(
@@ -33,18 +35,22 @@ hubsRouter.get(
 // buffering and no cross-origin dependency.
 hubsRouter.post(
   '/:hubId/projects/:projectId/folders/:folderId/upload',
+  limit('uploads'),
   createFolderUpload,
 );
 hubsRouter.put(
   '/:hubId/projects/:projectId/folders/:folderId/upload/part',
+  limit('uploadParts'),
   raw({ type: '*/*', limit: '12mb' }),
   uploadFolderPart,
 );
 hubsRouter.post(
   '/:hubId/projects/:projectId/folders/:folderId/upload/complete',
+  limit('uploads'),
   finishFolderUpload,
 );
 hubsRouter.delete(
   '/:hubId/projects/:projectId/items/:itemId',
+  limit('uploads'),
   deleteFolderItem,
 );

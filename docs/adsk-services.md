@@ -1,4 +1,4 @@
-# Autodesk & Google services — architecture notes
+# Autodesk services — architecture notes
 
 > Status: design notes for the planned pipeline. The server scaffolding exists
 > (`src/`), but the integrations below are not implemented yet. See the
@@ -6,28 +6,15 @@
 
 ## Overview
 
-bimworx-service turns a user's Revit file (stored on their Google Drive) into
-an interactive, analyzable 3D model in the browser. Three external systems are
-involved:
+bimworx-service turns a user's Revit file (from their ACC / BIM 360 project or
+an uploaded composite ZIP) into an interactive, analyzable 3D model in the
+browser. Two external systems are involved:
 
-1. **Google OAuth + Drive** — authenticates the user and reads their files.
-2. **Autodesk Platform Services (APS)** — stores, translates, and exposes the
-   model for analysis and viewing.
-3. **Autodesk Viewer (client-side)** — renders the translated SVF2 model.
+1. **Autodesk Platform Services (APS)** — authenticates the user (3-legged
+   OAuth), stores, translates, and exposes the model for analysis and viewing.
+2. **Autodesk Viewer (client-side)** — renders the translated SVF2 model.
 
-## 1. Google authentication & Drive access
-
-* **Auth model:** per-user OAuth 2.0 (Authorization Code flow). The user signs
-  in with Google; we store tokens in the server session.
-* **Scopes (planned):**
-  * `openid`, `email`, `profile` — identify the user.
-  * `https://www.googleapis.com/auth/drive.readonly` — read the user's Revit
-    files.
-* **Config:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL`
-  (see `.env.example`).
-* **Library:** `@googleapis/drive`.
-
-## 2. Autodesk Platform Services pipeline
+## 1. Autodesk Platform Services pipeline
 
 The classic APS translation flow:
 
@@ -41,7 +28,7 @@ The classic APS translation flow:
    metadata/properties for analysis.
 
 ```
-Drive file ──download──▶ OSS object ──translate──▶ SVF2 derivatives
+ACC file / ZIP ──upload──▶ OSS object ──translate──▶ SVF2 derivatives
                                                         │
                                               metadata / properties
                                                         │
@@ -50,7 +37,7 @@ Drive file ──download──▶ OSS object ──translate──▶ SVF2 deri
 
 * **Config:** `APS_CLIENT_ID`, `APS_CLIENT_SECRET`, `APS_REGION`.
 
-### 2.1 Composite Revit models (linked `.rvt` ZIP)
+### 1.1 Composite Revit models (linked `.rvt` ZIP)
 
 A host Revit file plus its linked `.rvt` files can be translated together by
 uploading them as a **single flat ZIP** (no nested folders) and naming the host
@@ -61,15 +48,19 @@ S3 URLs, so the service never buffers the bytes.
 Flow (page: `/translate`):
 
 1. `POST /api/translate/uploads` — the service ensures the app's persistent OSS
-   bucket exists and returns signed S3 part URLs for a new object (init).
+   bucket exists and returns signed S3 part URLs for a new object (init). The
+   object is recorded as owned by the signed-in Autodesk user; the upload key
+   and size stay server-side.
 2. The browser `PUT`s each part straight to S3 (≥ 5 MiB per part, ≤ 10,000
    parts) and collects each part's `ETag`.
-3. `POST /api/translate/uploads/complete` — the service finalizes the S3 object
+3. `POST /api/translate/uploads/complete` (`{ objectKey, eTags }`) — only the
+   user who started the upload can finish it. The service finalizes the S3 object
    and calls Model Derivative `startJob` with
    `input: { urn, compressedUrn: true, rootFilename: "Host.rvt" }` and an SVF2
    output. `rootFilename` must match the host file name inside the ZIP exactly.
 4. `GET /api/translate/status?urn=…` — poll until `success` / `failed` /
-   `timeout`.
+   `timeout`. Status, reports and the viewer page answer 404 for a URN that
+   belongs to another user.
 
 Requirements and gotchas:
 
@@ -85,14 +76,16 @@ Requirements and gotchas:
 
 * **Config:** `APS_BUCKET_KEY` (in addition to the pipeline vars above).
 
-## 3. Client-side viewer
+## 2. Client-side viewer
 
 * Autodesk Viewer 7 (loaded from the APS CDN in `views/index.ejs`).
-* Fetches a `viewables:read` token from `/api/auth/token` (planned) and loads
-  the translated URN.
+* Translated composite models: a 2-legged `viewables:read` token from
+  `GET /api/auth/token` (sign-in required).
+* ACC / BIM 360 models: `GET /api/auth/aps/token` returns a token minted from
+  the user's refresh token with `viewables:read` only; the full sign-in token
+  (`data:write`, `data:create`) never reaches the browser.
 
-## Realtime progress
+## Progress
 
-State transitions (`download → upload → translate → translating → ready`) are
-pushed to the browser via Socket.IO (`model:update`). This lets the EJS/React
-shell show live progress without polling.
+The translate page polls `GET /api/translate/status` every 3 s. Realtime push
+(e.g. Server-Sent Events) is planned for long-running analysis.

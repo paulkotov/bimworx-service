@@ -4,11 +4,21 @@ import { registerRoutes } from './registerRoutes.js';
 import { errorHandler } from '../middlewares/errorHandler.js';
 import { notFound } from '../middlewares/notFound.js';
 import { pageLocals } from '../middlewares/pageLocals.js';
+import { cspNonce, requireSameOrigin, securityHeaders } from '../middlewares/security.js';
+import { configureRateLimits } from '../middlewares/rateLimits.js';
 import { viewsDir } from '../utils/paths.js';
 import { env } from '../config/env.js';
 
-export const createApp = () => {
+/**
+ * @param {{ sessionStore?: import('express-session').Store, redisClient?: object | null }} [options]
+ *   sessionStore — external session store (Redis in production, see
+ *   storage.js). Omitted only in development/tests, where express-session
+ *   falls back to its in-memory store.
+ *   redisClient — shares rate-limit counters between instances.
+ */
+export const createApp = ({ sessionStore, redisClient } = {}) => {
   const app = express();
+  app.disable('x-powered-by');
 
   app.set('view engine', 'ejs');
   app.set('views', viewsDir);
@@ -20,6 +30,11 @@ export const createApp = () => {
   if (env.nodeEnv === 'production') {
     app.set('trust proxy', 1);
   }
+
+  app.use(cspNonce);
+  app.use(securityHeaders());
+  app.use(requireSameOrigin);
+  configureRateLimits({ redisClient });
 
   let sessionSecret = env.sessionSecret;
   if (!sessionSecret) {
@@ -38,6 +53,7 @@ export const createApp = () => {
   app.use(
     session({
       name: 'bimworx.sid',
+      store: sessionStore,
       secret: sessionSecret,
       resave: false,
       saveUninitialized: false,

@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { publicErrorMessage } from '../utils/httpError.js';
 import { serializeForScript } from '../utils/serializeForScript.js';
 import {
   getHubsWithProjects,
@@ -6,7 +7,7 @@ import {
   getFolderView,
 } from '../services/apsData.js';
 import { getItemViewInfo } from '../services/apsFiles.js';
-import { assertOwnObjectUrn } from '../services/apsTranslation.js';
+import { assertTranslationOwner } from '../services/apsTranslation.js';
 import { toModelDetailsShell, toTranslationDetailsShell } from '../viewModels/modelDetailsPage.js';
 import { toFolderPage } from '../viewModels/folderPage.js';
 import { toHubsPage } from '../viewModels/hubsPage.js';
@@ -78,7 +79,7 @@ export const renderTranslationReport = (req, res) => {
  * Viewer for a derivative stored in the app bucket. Uses the 2-legged
  * viewables:read token; the user's ACC token cannot read this object.
  */
-export const renderTranslationViewer = (req, res) => {
+export const renderTranslationViewer = async (req, res) => {
   const urn = queryText(req.query.urn);
   const rootFilename = queryText(req.query.root);
   const page = toTranslationDetailsShell({ urn, rootFilename });
@@ -89,10 +90,14 @@ export const renderTranslationViewer = (req, res) => {
     error = 'A model URN is required.';
   } else {
     try {
-      assertOwnObjectUrn(urn);
+      await assertTranslationOwner(urn, req.apsUser?.id);
       model = { urn, fileName: page.fileName, status: 'ready' };
     } catch (err) {
-      error = err.publicMessage ?? 'A translation URN from this app is required.';
+      if (err.status === 503) throw err;
+      error =
+        err.status === 404
+          ? 'Translation not found.'
+          : 'A translation URN from this app is required.';
     }
   }
 
@@ -128,7 +133,7 @@ export const renderHubs = async (req, res, next) => {
       hubs = result.hubs;
       warnings = result.warnings;
     } catch (err) {
-      error = err.publicMessage ?? err.message ?? 'Failed to list hubs.';
+      error = publicErrorMessage(err, 'Failed to list hubs.');
     }
 
     const page = toHubsPage({ hubs, warnings, error });
@@ -158,7 +163,7 @@ export const renderProject = async (req, res, next) => {
     try {
       overview = await getProjectOverview(hubId, projectId, req.apsAccessToken);
     } catch (err) {
-      error = err.publicMessage ?? err.message ?? 'Failed to load project.';
+      error = publicErrorMessage(err, 'Failed to load project.');
     }
 
     const page = toProjectPage({ hubId, projectId, overview, error });
@@ -188,7 +193,7 @@ export const renderFolder = async (req, res, next) => {
     try {
       view = await getFolderView(projectId, folderId, req.apsAccessToken);
     } catch (err) {
-      error = err.publicMessage ?? err.message ?? 'Failed to load folder.';
+      error = publicErrorMessage(err, 'Failed to load folder.');
     }
 
     const page = toFolderPage({ hubId, projectId, view, error });
@@ -241,7 +246,7 @@ export const renderItemViewer = async (req, res, next) => {
         req.apsAccessToken,
       );
     } catch (err) {
-      error = err.publicMessage ?? err.message ?? 'Failed to open the model.';
+      error = publicErrorMessage(err, 'Failed to open the model.');
     }
 
     const appConfig = {

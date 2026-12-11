@@ -28,7 +28,7 @@ async function postJson(url, payload) {
  * @returns {Promise<string>} the derivative URN
  */
 export async function uploadAndTranslate(file, rootFilename, onProgress) {
-  const { objectKey, uploadKey, urls, partSize } = await postJson('/api/translate/uploads', {
+  const { objectKey, urls, partSize } = await postJson('/api/translate/uploads', {
     rootFilename,
     size: file.size,
   });
@@ -51,12 +51,11 @@ export async function uploadAndTranslate(file, rootFilename, onProgress) {
     onProgress?.(Math.round(((i + 1) / urls.length) * 100));
   }
 
+  // The server keeps the upload key, size and root file name of this upload;
+  // only the object key and the part eTags are sent back.
   const { urn } = await postJson('/api/translate/uploads/complete', {
     objectKey,
-    uploadKey,
-    size: file.size,
     eTags,
-    rootFilename,
   });
   return urn;
 }
